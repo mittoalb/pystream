@@ -55,17 +55,29 @@ def _ndarray_from_pva(st) -> np.ndarray:
     if flat is None:
         raise RuntimeError("Unsupported NTNDArray numeric type")
     dims = []
-    try:
-        dims = st['dimension']
-    except Exception:
-        pass
+    for getter in (lambda: st['dimension'],
+                   lambda: st.toDict()['dimension']):
+        try:
+            dims = list(getter())
+            if dims:
+                break
+        except Exception:
+            continue
     if len(dims) >= 2:
-        h, w = int(dims[0]['size']), int(dims[1]['size'])
-        if h * w == flat.size:
-            return flat.reshape(h, w)
+        try:
+            # NTNDArray dimension[0] is the fastest-varying axis (width).
+            w, h = int(dims[0]['size']), int(dims[1]['size'])
+            if h * w == flat.size:
+                return flat.reshape(h, w)
+        except Exception:
+            pass
+    # Fallback: dimensions unavailable/inconsistent -> use the divisor pair
+    # closest to square (e.g. 7840832 -> 2426 x 3232).
     n = flat.size
-    side = int(np.sqrt(n))
-    return flat.reshape(side, n // side) if side * (n // side) == n else flat
+    for h in range(int(np.sqrt(n)), 0, -1):
+        if n % h == 0:
+            return flat.reshape(h, n // h)
+    return flat
 
 
 # ── tool implementations ────────────────────────────────────────────────
@@ -114,7 +126,12 @@ def tool_view_detector_image(detector_pv: str = "32idbSP1:Pva1:Image",
         ch = _pva_channel(detector_pv)
         st = ch.get()
         img = np.asarray(_ndarray_from_pva(st))
-        h, w = img.shape[-2:]
+        if img.ndim < 2:
+            return {"error": f"Could not determine 2-D image shape "
+                             f"(got {list(img.shape)})"}
+        while img.ndim > 2:   # e.g. color/stack: show the first plane
+            img = img[0]
+        h, w = img.shape
         # Block-mean downsample to keep token cost bounded.
         scale = max(h, w) / float(max_dim)
         if scale > 1:
