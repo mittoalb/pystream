@@ -1,7 +1,8 @@
 """
-XANES GUI Launcher for bl32ID
+XANES 3D GUI Launcher for bl32ID
 
-Launches the standalone XANES Control GUI when clicked.
+Launches the standalone XANES (3D) Control GUI when clicked.
+Named "XANES 3D" to sit next to the "XANES 2D" plugin.
 """
 
 import subprocess
@@ -16,7 +17,7 @@ SCRIPT_PATH = "/home/beams/AMITTONE/Software/xanes_gui/xanes_gui/gui.py"
 class XANESGuiDialog(QtWidgets.QDialog):
     """Launcher for XANES GUI - no dialog shown."""
 
-    BUTTON_TEXT = "XANES"
+    BUTTON_TEXT = "XANES 3D"
     GROUP       = "Scans"
     HANDLER_TYPE = 'launcher'  # Execute immediately and close
 
