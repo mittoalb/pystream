@@ -64,3 +64,4 @@ include = ["pystream*"]
 
 [tool.setuptools.package-data]
 pystream = ["pipelines/*.json"]
+"pystream.beamlines.bl32ID" = ["slackbot/*.sh", "slackbot/*.py"]

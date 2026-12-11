@@ -23,12 +23,13 @@ from .xraytools import XRayToolsDialog
 from .autofocus import AutofocusLauncherDialog
 from .atomo import AtomoLauncherDialog
 from .prmin import PRMinDialog
+from .wakebot import WakeBotDialog
 
 # AgentDialog is not part of pystream any more — it moved to
 # `beamline_agent.chat.AgentDialog` (imported by beamline-agent's
 # mount()). The chat still surfaces at the bottom of the pystream
 # window when beamline-agent is installed.
-__all__ = ['MotorScanDialog', 'CenterOfRotationDialog', 'ParticleAlignDialog', 'DetectorControlDialog', 'XANESGuiDialog', 'XANES2DGuiDialog', 'XANES2DViewerDialog', 'OpticsCalcDialog', 'RotationAxisDialog', 'QGMaxDialog', 'AutoCenterDialog', 'BLGuiDialog', 'DataMapDialog', 'TimeSeries2DDialog', 'JobsDialog', 'XRayToolsDialog', 'AutofocusLauncherDialog', 'AtomoLauncherDialog', 'PRMinDialog']
+__all__ = ['MotorScanDialog', 'CenterOfRotationDialog', 'ParticleAlignDialog', 'DetectorControlDialog', 'XANESGuiDialog', 'XANES2DGuiDialog', 'XANES2DViewerDialog', 'OpticsCalcDialog', 'RotationAxisDialog', 'QGMaxDialog', 'AutoCenterDialog', 'BLGuiDialog', 'DataMapDialog', 'TimeSeries2DDialog', 'JobsDialog', 'XRayToolsDialog', 'AutofocusLauncherDialog', 'AtomoLauncherDialog', 'PRMinDialog', 'WakeBotDialog']
 
 
 def start_background_services(parent_window):
