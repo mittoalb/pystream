@@ -207,6 +207,19 @@ def tool_view_reconstruction(path: str, slice: str = "mid",
             "original_size": full, "png_kb": round(len(png) / 1024, 1)}
 
 
+def tool_reconstruction_slice_count(path: str) -> dict:
+    """Number of slices in a reconstruction (tomogui-cli view --info). Read-only."""
+    real, err = _safe_data_path(path)
+    if err:
+        return {"error": err}
+    try:
+        info = subprocess.run([TOMOGUI_CLI, "view", real, "--info", "--json"],
+                              capture_output=True, text=True, timeout=120)
+        return {"path": real, "n_slices": int(json.loads(info.stdout)["n_slices"])}
+    except Exception as ex:
+        return {"error": f"could not read the slice count: {type(ex).__name__}: {ex}"}
+
+
 def tool_reconstruction_status(path: str) -> dict:
     """Which projection files in a folder (or next to a file) already have a
     reconstruction, via `tomogui-cli status --json`. Read-only."""
@@ -414,6 +427,9 @@ def _spec(name, description, func, properties=None, required=()):
 _S = {"type": "string"}
 
 RECON_TOOLS = [
+    _spec("reconstruction_slice_count",
+          "Number of slices in a reconstruction. Read-only.",
+          tool_reconstruction_slice_count, {"path": {"type": "string"}}, ["path"]),
     _spec("count_acquired_data",
           "How much data was acquired: number of HDF5 datasets (and GB) under "
           "/data2/32ID between two dates, by day and by experiment. Default "
