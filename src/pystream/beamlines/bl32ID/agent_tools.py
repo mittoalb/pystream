@@ -240,7 +240,8 @@ STATUS_PAGES_FILE = os.path.join(PYSTREAM_HOME, "status_pages.json")
 # Tools that pop the Yes/No dialog. IOC start/stop/restart (ioc_action)
 # is deliberately NOT here: the user wants it to run without asking, and
 # the tool verifies the end state itself.
-WRITE_TOOLS = {"caput", "tomoscan_start", "schedule_job", "start_reconstruction"}
+WRITE_TOOLS = {"caput", "tomoscan_start", "schedule_job", "start_reconstruction",
+               "run_command"}
 
 
 # Patterns that should pop a confirmation dialog when seen in a bash command.
@@ -2117,6 +2118,10 @@ TOOLS += GAUGE_TOOLS
 # Disk space on the shared volumes and beamline hosts (see system_tools.py).
 from .system_tools import SYSTEM_TOOLS  # noqa: E402
 TOOLS += SYSTEM_TOOLS
+
+# Conda envs and the catalog of named commands (see command_tools.py).
+from .command_tools import COMMAND_TOOLS  # noqa: E402
+TOOLS += COMMAND_TOOLS
 
 
 def get_tool(name: str) -> Callable | None:
