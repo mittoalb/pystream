@@ -2114,6 +2114,10 @@ TOOLS += RECON_TOOLS
 from .gauge_tools import GAUGE_TOOLS  # noqa: E402
 TOOLS += GAUGE_TOOLS
 
+# Disk space on the shared volumes and beamline hosts (see system_tools.py).
+from .system_tools import SYSTEM_TOOLS  # noqa: E402
+TOOLS += SYSTEM_TOOLS
+
 
 def get_tool(name: str) -> Callable | None:
     for t in TOOLS:
