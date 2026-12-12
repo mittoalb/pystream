@@ -62,26 +62,47 @@ def _safe_data_path(path: str):
 
 
 def _resolve_relative(name: str):
-    """'<experiment>/<file>' is taken relative to DATA_ROOT; a bare file
-    name is looked up in the experiment folders and must be unique."""
+    """'<experiment>/<file>' is taken relative to DATA_ROOT. A bare name is
+    searched in the experiment folders, newest experiment first: exact file
+    name, name + '.h5', then a fragment of the file name (e.g. a scan number
+    such as '190'). 'latest' is the newest projection file. Within the first
+    experiment that matches, the match must be unique."""
     if "/" in name:
         return os.path.join(DATA_ROOT, name), None
     if os.path.isdir(os.path.join(DATA_ROOT, name)):      # an experiment folder
         return os.path.join(DATA_ROOT, name), None
-    hits = []
+    exps = []
     with os.scandir(DATA_ROOT) as top:
         for e in top:
             if e.is_dir() and not e.name.endswith("_rec"):
-                cand = os.path.join(e.path, name)
-                if os.path.exists(cand):
-                    hits.append(cand)
-    if len(hits) == 1:
-        return hits[0], None
-    if not hits:
-        return None, f"{name!r} not found under {DATA_ROOT}"
-    return None, (f"{name!r} exists in several experiments, give "
-                  "<experiment>/<file>: " + ", ".join(
-                      os.path.basename(os.path.dirname(h)) for h in hits[:6]))
+                exps.append((e.stat().st_mtime, e.path))
+    exps.sort(reverse=True)
+    q = name.lower()
+    want_latest = q in ("latest", "last", "newest")
+    for _m, folder in exps:
+        try:
+            files = [f for f in os.scandir(folder)
+                     if f.is_file() and f.name.lower().endswith((".h5", ".hdf5", ".hdf"))
+                     and not os.path.splitext(f.name.lower())[0].endswith("_rec")]
+        except OSError:
+            continue
+        if want_latest:
+            if files:
+                return max(files, key=lambda f: f.stat().st_mtime).path, None
+            continue
+        for match in (lambda n: n.lower() == q,
+                      lambda n: n.lower() in (q + ".h5", q + ".hdf5"),
+                      lambda n: os.path.splitext(n.lower())[0].endswith("_" + q),
+                      lambda n: q in n.lower()):
+            hits = [f for f in files if match(f.name)]
+            if hits:
+                if len(hits) == 1:
+                    return hits[0].path, None
+                hits.sort(key=lambda f: f.stat().st_mtime, reverse=True)
+                return None, (f"{name!r} matches several files in "
+                              f"{os.path.basename(folder)}, be more specific: "
+                              + ", ".join(h.name for h in hits[:6]))
+    return None, f"{name!r} not found under {DATA_ROOT}"
 
 
 def _tomogui_remote_cmd(args) -> str:
