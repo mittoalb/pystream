@@ -2155,6 +2155,10 @@ TOOLS += COMMAND_TOOLS
 from .pixel_tools import PIXEL_TOOLS  # noqa: E402
 TOOLS += PIXEL_TOOLS
 
+# Google Slides links from the tomolog upload log (see slides_tools.py).
+from .slides_tools import SLIDES_TOOLS  # noqa: E402
+TOOLS += SLIDES_TOOLS
+
 
 def get_tool(name: str) -> Callable | None:
     for t in TOOLS:
