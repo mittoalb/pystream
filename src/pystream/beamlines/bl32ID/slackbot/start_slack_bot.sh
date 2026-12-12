@@ -27,7 +27,7 @@ fail() { echo "SLACK_BOT: FAILED - $1"; exit 1; }
 
 # 0) never run two bots: the bridge host only relays, it must not run one
 other=$(ssh -o BatchMode=yes -o ConnectTimeout=8 "$BRIDGE_HOST" \
-        "pgrep -u $USER -f '[b]eamline_agent.slack_bridge'" 2>/dev/null | head -1)
+        "pgrep -u $USER -f '^[^ ]*python[^ ]* -m beamline_agent[.]slack_bridge'" 2>/dev/null | head -1)
 [ -n "$other" ] && fail "a second bot is running on $BRIDGE_HOST (pid $other); stop it there: kill $other"
 
 # 1) proxy on the bridge host
@@ -51,7 +51,7 @@ code=$(curl -s -m 8 -x "http://127.0.0.1:${PORT}" -o /dev/null \
 [ "$code" = "200" ] || fail "Slack not reachable through the tunnel (HTTP $code)"
 
 # 3) the bridge: keep it if it is healthy, otherwise restart it
-running=$(pgrep -u "$USER" -f "[b]eamline_agent.slack_bridge" | head -1)
+running=$(pgrep -u "$USER" -f "^[^ ]*python[^ ]* -m beamline_agent[.]slack_bridge" | head -1)
 if [ -n "$running" ]; then
     if grep -q "Bolt app is running" "$LOG" 2>/dev/null \
        && ! tail -n 5 "$LOG" | grep -q " ERROR "; then

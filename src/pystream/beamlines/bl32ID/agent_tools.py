@@ -2110,6 +2110,10 @@ TOOLS += [
 from .recon_tools import RECON_TOOLS  # noqa: E402
 TOOLS += RECON_TOOLS
 
+# B-hutch vacuum gauge via the CamRead webcam reader (see gauge_tools.py).
+from .gauge_tools import GAUGE_TOOLS  # noqa: E402
+TOOLS += GAUGE_TOOLS
+
 
 def get_tool(name: str) -> Callable | None:
     for t in TOOLS:
