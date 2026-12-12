@@ -1400,15 +1400,34 @@ def tool_check_detector_stream(detector_pv: str = "32idbSP1:Pva1:Image",
                              "server (e.g. AD plugin) likely down."}
 
 
-def tool_read_scan_metadata(path: str) -> dict:
-    """Read the scan_config JSON attribute from an XANES2D master HDF5 file
-    (and basic counts of /exchange datasets)."""
+def tool_read_scan_metadata(path: str, filter: str = "") -> dict:
+    """All metadata of an HDF5 data file: the same table as the 'Attributes'
+    tab of pystream's View Data (every dataset outside /exchange, with
+    units), plus the scan_config attribute and /exchange shapes. `path` may
+    be a file name or scan number. `filter` keeps only entries whose path or
+    value contains the text (case-insensitive)."""
     try:
         import h5py
         import json as _json
         if not os.path.isfile(path):
-            return {"error": f"file does not exist: {path}"}
+            from .recon_tools import _safe_data_path
+            real, _err = _safe_data_path(path)
+            if real and os.path.isfile(real):
+                path = real
+            else:
+                return {"error": f"file does not exist: {path}"}
         with h5py.File(path, "r") as f:
+            try:
+                from ...plugins.viewer import MetadataExtractor
+                rows = MetadataExtractor.extract_metadata(f)
+            except Exception as ex:
+                rows, meta_err = [], f"{type(ex).__name__}: {ex}"
+            else:
+                meta_err = None
+            want = (filter or "").lower()
+            if want:
+                rows = [r for r in rows if want in r[0].lower() or want in r[1].lower()]
+            metadata = {r[0]: r[1] for r in rows[:400]}
             cfg_raw = f.attrs.get("scan_config")
             cfg = None
             if cfg_raw is not None:
@@ -1424,6 +1443,10 @@ def tool_read_scan_metadata(path: str) -> dict:
                    if "/exchange/energy" in f else None)
         return {
             "path": path,
+            "metadata": metadata,
+            "n_metadata_entries": len(rows),
+            "metadata_truncated": len(rows) > 400,
+            "metadata_error": meta_err,
             "scan_config": cfg,
             "shape_data": list(shape_data) if shape_data else None,
             "shape_data_flat": list(shape_flat) if shape_flat else None,
@@ -1948,9 +1971,14 @@ TOOLS += [
            "pattern": {"type": "string", "description": "Default *.h5."},
            "limit": {"type": "integer", "description": "Default 10."}}),
     _spec("read_scan_metadata",
-          "Read the scan_config attribute and /exchange dataset shapes from "
-          "an XANES2D master HDF5 file.",
-          tool_read_scan_metadata, {"path": _STR}, ["path"]),
+          "ALL metadata of an HDF5 data file, exactly what the 'Attributes' "
+          "tab of View Data shows (sample, optics, motor positions, energy, "
+          "exposure, ... with units), plus scan_config and /exchange shapes. "
+          "Use this first for any question about how a data set was "
+          "acquired. path = file name, scan number or full path; optional "
+          "filter (e.g. 'energy', 'exposure', 'rotation') keeps matching "
+          "entries only.",
+          tool_read_scan_metadata, {"path": _STR, "filter": _STR}, ["path"]),
     _spec("list_docs",
           "List markdown docs the agent can read (recursive). Returns names "
           "usable with read_doc.",
