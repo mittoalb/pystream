@@ -128,6 +128,15 @@ class Hdf5MetadataReader:
             self.file = None
 
 
+# Files written by the beamline record a wrong unit attribute for these
+# datasets. The stored number is right; only the unit label is fixed here.
+UNIT_FIXES = {
+    # objective resolution is stored in microns (0.0346 -> 34.6 nm), the
+    # file says "nm"
+    "/measurement/instrument/detection_system/objective/resolution": "\u03bcm",
+}
+
+
 class MetadataExtractor:
     """Extract metadata from HDF5 files using meta-cli approach"""
     
@@ -151,6 +160,7 @@ class MetadataExtractor:
         
         # Convert to list format for table display
         for path, (value, units) in meta_dict.items():
+            units = UNIT_FIXES.get(path, units)
             # Format value with units if available
             if units is not None and units != '':
                 value_str = f"{value} {units}"
