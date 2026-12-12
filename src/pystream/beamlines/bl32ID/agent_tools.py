@@ -2151,6 +2151,10 @@ TOOLS += SYSTEM_TOOLS
 from .command_tools import COMMAND_TOOLS  # noqa: E402
 TOOLS += COMMAND_TOOLS
 
+# Sample-plane pixel size as shown in bl_gui (see pixel_tools.py).
+from .pixel_tools import PIXEL_TOOLS  # noqa: E402
+TOOLS += PIXEL_TOOLS
+
 
 def get_tool(name: str) -> Callable | None:
     for t in TOOLS:
