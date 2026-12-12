@@ -240,7 +240,7 @@ STATUS_PAGES_FILE = os.path.join(PYSTREAM_HOME, "status_pages.json")
 # Tools that pop the Yes/No dialog. IOC start/stop/restart (ioc_action)
 # is deliberately NOT here: the user wants it to run without asking, and
 # the tool verifies the end state itself.
-WRITE_TOOLS = {"caput", "tomoscan_start", "schedule_job"}
+WRITE_TOOLS = {"caput", "tomoscan_start", "schedule_job", "start_reconstruction"}
 
 
 # Patterns that should pop a confirmation dialog when seen in a bash command.
@@ -2104,6 +2104,11 @@ TOOLS += [
           "action's result. Read-only.",
           tool_job_log, {"job_id": _STR}, required=("job_id",)),
 ]
+
+
+# Data counting + tomogui reconstruction on tomo2/tomo3 (see recon_tools.py).
+from .recon_tools import RECON_TOOLS  # noqa: E402
+TOOLS += RECON_TOOLS
 
 
 def get_tool(name: str) -> Callable | None:
