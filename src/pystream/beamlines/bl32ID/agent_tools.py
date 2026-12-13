@@ -241,7 +241,8 @@ STATUS_PAGES_FILE = os.path.join(PYSTREAM_HOME, "status_pages.json")
 # is deliberately NOT here: the user wants it to run without asking, and
 # the tool verifies the end state itself.
 WRITE_TOOLS = {"caput", "tomoscan_start", "schedule_job", "start_reconstruction",
-               "run_command", "run_qgmax"}
+               "run_command", "run_qgmax",
+               "start_experiment_reconstruction", "set_rotation_center"}
 
 
 # Patterns that should pop a confirmation dialog when seen in a bash command.
@@ -2166,6 +2167,10 @@ TOOLS += TOMOGUI_TOOLS
 # Run QGMax through pystream's background watcher (see qgmax_tools.py).
 from .qgmax_tools import QGMAX_TOOLS  # noqa: E402
 TOOLS += QGMAX_TOOLS
+
+# Whole-experiment tomogui reconstruction over the free GPUs (experiment_tools.py).
+from .experiment_tools import EXPERIMENT_TOOLS  # noqa: E402
+TOOLS += EXPERIMENT_TOOLS
 
 
 def get_tool(name: str) -> Callable | None:

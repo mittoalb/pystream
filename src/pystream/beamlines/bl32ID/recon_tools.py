@@ -320,6 +320,12 @@ def tool_plan_reconstruction(path: str) -> dict:
             return {"error": "give a projection .h5 file or a folder"}
         return {"path": real, "kind": "ai-full",
                 "summary": "AI rotation-centre search + full reconstruction"}
+    if os.path.dirname(real) == os.path.realpath(DATA_ROOT):
+        from .experiment_tools import tool_plan_experiment_reconstruction as _plan
+        r = _plan(real)
+        if not r.get("error"):
+            r.update(path=real, kind="experiment")
+        return r
     n = sum(1 for f in os.listdir(real)
             if f.endswith(".h5") and not f.endswith("_rec.h5"))
     return {"path": real, "kind": "batch", "n_files": n,
@@ -341,6 +347,10 @@ def tool_start_reconstruction(path: str, host: str = "auto",
             return {"error": "give a projection .h5 file or a folder",
                     "success": False}
         args = ["ai-full", real, "--model", AI_MODEL, "--json"]
+    elif os.path.dirname(real) == os.path.realpath(DATA_ROOT):
+        # a whole experiment: split the missing files over the idle GPUs
+        from .experiment_tools import tool_start_experiment_reconstruction as _start
+        return _start(real)
     else:
         args = ["batch", "--data-folder", real, "--phases", "ai,full",
                 "--model", AI_MODEL, "--json"]
