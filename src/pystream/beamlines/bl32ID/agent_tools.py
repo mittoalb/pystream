@@ -2159,6 +2159,10 @@ TOOLS += PIXEL_TOOLS
 from .slides_tools import SLIDES_TOOLS  # noqa: E402
 TOOLS += SLIDES_TOOLS
 
+# What tomogui stores per data set: COR, settings, reconstruction state.
+from .tomogui_tools import TOMOGUI_TOOLS  # noqa: E402
+TOOLS += TOMOGUI_TOOLS
+
 
 def get_tool(name: str) -> Callable | None:
     for t in TOOLS:
