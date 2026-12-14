@@ -242,7 +242,8 @@ STATUS_PAGES_FILE = os.path.join(PYSTREAM_HOME, "status_pages.json")
 # the tool verifies the end state itself.
 WRITE_TOOLS = {"caput", "tomoscan_start", "schedule_job", "start_reconstruction",
                "run_command", "run_qgmax",
-               "start_experiment_reconstruction", "set_rotation_center"}
+               "start_experiment_reconstruction", "set_rotation_center",
+               "dm_manage"}
 
 
 # Patterns that should pop a confirmation dialog when seen in a bash command.
@@ -2172,6 +2173,10 @@ TOOLS += QGMAX_TOOLS
 from .experiment_tools import EXPERIMENT_TOOLS  # noqa: E402
 TOOLS += EXPERIMENT_TOOLS
 
+# APS Data Management via dmagic in the `dm` conda env (dm_tools.py).
+from .dm_tools import DM_TOOLS  # noqa: E402
+TOOLS += DM_TOOLS
+
 
 def get_tool(name: str) -> Callable | None:
     for t in TOOLS:
@@ -2257,6 +2262,7 @@ list_bl_gui_displays, or `grep -rn` in ~/Software/<project>.
 | Status pages, web                  | list_status_pages, fetch_url              |
 | Scans on disk                      | list_recent_scans, read_scan_metadata     |
 | Network                            | ping, tcp_check, traceroute, dns_lookup   |
+| Users, proposal, ESAF, DM experiments, DAQ (dmagic) | dm_query; changes (create, users, DAQ, email, tag, delete) via dm_manage (dialog) |
 | Anything else                      | bash, read_file                           |
 
 Task-recording tools (`list_task_recordings`, `read_task_recording`)
