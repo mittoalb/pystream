@@ -5,4 +5,5 @@ myst_parser
 nbsphinx
 pandoc
 jupyter
-docutilssphinxcontrib-mermaid
+docutils
+sphinxcontrib-mermaid
