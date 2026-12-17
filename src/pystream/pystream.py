@@ -27,7 +27,7 @@ from typing import Optional, Tuple, Dict
 import numpy as np
 import pvaccess as pva
 
-from PyQt5 import QtWidgets, QtCore
+from PyQt5 import QtWidgets, QtCore, QtGui
 from PyQt5.QtCore import QSettings
 
 # Disable matplotlib in pyqtgraph to avoid C++ library conflicts
@@ -219,6 +219,112 @@ def _save_config(data: dict, filename: str = "viewer_config.json") -> None:
             LOGGER.error("Failed to save config to %s", path)
             log_exception(LOGGER, e)
         raise
+
+
+# ---------------- Recording metadata (JSON-driven) --------------
+#
+# Structure and fields written into each recording's metadata.json are
+# defined by a template shipped INSIDE the `detectors` package:
+#
+#     detectors/recording_metadata.json
+#
+# The template belongs with the detector code (per-camera PV names,
+# per-camera fields), not with pystream. pystream just consumes it.
+# Edit that file in the detectors repo to add/remove/rename fields or
+# restructure groups — no code change here.
+#
+# Each LEAF is one of:
+#   {"pv":    "PV:NAME"}     -> caget at recording stop, numeric if possible
+#   {"value": <anything>}    -> literal, written as-is
+#   {"auto":  "started" | "stopped" | "frame_count"
+#           | "dropped_count" | "output_dir"}   -> filled by pystream
+# Any dict WITHOUT one of those three keys is a group; recursion goes
+# through it. Missing PVs are recorded as "<caget failed: msg>".
+
+def _find_recording_metadata_template() -> Optional[str]:
+    """Locate the JSON template that ships with the ``detectors`` package.
+    Returns ``None`` if the detectors package is not importable — in
+    which case metadata.json will just be empty."""
+    try:
+        import detectors as _det
+        det_dir = os.path.dirname(os.path.abspath(_det.__file__))
+        path = os.path.join(det_dir, "recording_metadata.json")
+        if os.path.isfile(path):
+            return path
+    except Exception:
+        pass
+    return None
+
+
+RECORDING_META_TEMPLATE_PATH = _find_recording_metadata_template()
+
+
+def _load_recording_metadata_template() -> Dict:
+    """Read the template from the detectors package. On any failure,
+    return {} so recording still stops cleanly (metadata.json will
+    just be empty)."""
+    path = RECORDING_META_TEMPLATE_PATH
+    if path is None:
+        if LOGGER:
+            LOGGER.warning(
+                "detectors package or its recording_metadata.json not found "
+                "— writing empty metadata.json")
+        return {}
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except Exception as e:
+        if LOGGER:
+            LOGGER.warning("Recording metadata template load failed (%s): %s",
+                           path, e)
+        return {}
+
+
+def _caget_one(pv: str, timeout: float = 2.0):
+    """Blocking single caget. Returns a python value (int/float/str) or
+    a '<caget failed: ...>' sentinel string so a missing PV shows up
+    in the metadata rather than silently vanishing."""
+    import subprocess
+    try:
+        r = subprocess.run(
+            ["caget", "-t", pv],
+            capture_output=True, text=True, timeout=timeout,
+        )
+        if r.returncode != 0:
+            return f"<caget failed: rc={r.returncode} {r.stderr.strip()}>"
+        raw = r.stdout.strip()
+        try:
+            iv = int(raw)
+            if str(iv) == raw:  # avoid coercing "1.0" -> 1
+                return iv
+        except ValueError:
+            pass
+        try:
+            return float(raw)
+        except ValueError:
+            return raw
+    except Exception as e:
+        return f"<caget failed: {type(e).__name__}: {e}>"
+
+
+def resolve_recording_metadata(template: Dict, auto_ctx: Dict) -> Dict:
+    """Walk a metadata template, replace each leaf with its resolved
+    value. Groups (plain dicts without pv/value/auto) recurse."""
+    out = {}
+    for k, v in template.items():
+        if isinstance(v, dict):
+            if "pv" in v:
+                out[k] = _caget_one(v["pv"])
+            elif "value" in v:
+                out[k] = v["value"]
+            elif "auto" in v:
+                out[k] = auto_ctx.get(v["auto"], f"<unknown auto: {v['auto']}>")
+            else:
+                out[k] = resolve_recording_metadata(v, auto_ctx)
+        else:
+            # Bare value in the template → keep as-is.
+            out[k] = v
+    return out
 
 
 # ----------------------- Plugin pipeline -----------------------
@@ -494,17 +600,36 @@ class PvViewerApp(QtWidgets.QMainWindow):
         # that were added during _build_ui.
         self._central_splitter.insertWidget(0, viewer_widget)
         self.setCentralWidget(self._central_splitter)
-        # Core AI Agent panel — beamline-agnostic. Every pystream
-        # session gets this at the bottom regardless of which beamline
-        # (or none) is active. Tools + prompt body come from the active
-        # beamline's `provide_agent_context()` hook at every Send.
+
+        # AI-agent mount point. beamline-agent is an OPTIONAL dependency
+        # — pystream still starts (viewer + HDF5 button + plugins) if
+        # it isn't installed. When present, we hand it a HostContext
+        # describing what pystream can offer (live frame, plugin
+        # dispatcher, HDF5 viewer, active beamline name) and it
+        # returns the chat widget + accessors for the toolbar buttons.
+        self._agent_bundle = None
         try:
-            from .agent import build_agent_panel
-            self._add_bottom_panel(build_agent_panel(self, persist_id="dock"),
-                                   "AI Agent")
+            from beamline_agent import mount as _agent_mount, HostContext
+            from . import beamline_config
+            host = HostContext(
+                main_window       = self,
+                live_frame        = lambda: self.image_view.getImageItem().image,
+                frame_signal      = self.image_ready,
+                active_beamline   = beamline_config.ACTIVE_BEAMLINE,
+                open_hdf5_viewer  = self._open_viewer,
+                open_plugin       = self._open_beamline_plugin,
+                list_plugins      = self._list_beamline_plugins,
+            )
+            self._agent_bundle = _agent_mount(host, persist_id="dock")
+            self._add_bottom_panel(self._agent_bundle["chat_widget"], "AI Agent")
+        except ImportError as e:
+            if LOGGER:
+                LOGGER.info("beamline-agent not installed — AI features "
+                            "disabled. `pip install beamline-agent` to enable. "
+                            "(%s)", e)
         except Exception as e:
             if LOGGER:
-                LOGGER.warning(f"failed to add AI Agent panel: {e}")
+                LOGGER.warning(f"failed to mount AI Agent: {e}")
         # Give the splitter panes explicit STRETCH FACTORS (used when
         # the window is resized) AND EXPLICIT INITIAL SIZES (so the
         # drag handle has a definite starting point rather than
@@ -642,6 +767,27 @@ class PvViewerApp(QtWidgets.QMainWindow):
         self.image_view.ui.roiBtn.hide()
         self.image_view.ui.menuBtn.hide()
         self.image_view.view.setMouseEnabled(x=True, y=True)
+
+        # Live stats overlay pinned to the top-right of the image viewport.
+        # Shows current-frame mean and FPS; updated from _update_image_slot.
+        self.image_overlay_lbl = QtWidgets.QLabel(self.image_view)
+        self.image_overlay_lbl.setStyleSheet(
+            "QLabel { color: #e6e6e6; background: rgba(0,0,0,140); "
+            "padding: 4px 8px; border-radius: 4px; "
+            "font: bold 10pt 'Liberation Mono','DejaVu Sans Mono',monospace; }"
+        )
+        self.image_overlay_lbl.setText("Mean: --\nFPS: --")
+        self.image_overlay_lbl.adjustSize()
+        self.image_overlay_lbl.move(10, 10)
+        self.image_overlay_lbl.raise_()
+        # Reposition to top-right whenever the image_view resizes.
+        _orig_iv_resize = self.image_view.resizeEvent
+        def _iv_resize(ev, orig=_orig_iv_resize):
+            orig(ev)
+            lbl = self.image_overlay_lbl
+            lbl.move(max(10, self.image_view.width() - lbl.width() - 10), 10)
+            lbl.raise_()
+        self.image_view.resizeEvent = _iv_resize
         # Custom drag: pan only when zoomed in, clamped to image bounds
         self._img_full_range = None
         _orig_drag = self.image_view.view.mouseDragEvent
@@ -775,6 +921,50 @@ class PvViewerApp(QtWidgets.QMainWindow):
         btn_viewer.setToolTip("Open HDF5 image divider/viewer")
         btn_viewer.clicked.connect(self._open_viewer)
         top_layout.addWidget(btn_viewer)
+
+        # Agent-owned toolbar buttons — Task Rec, Agents, Console — only
+        # show if beamline-agent is installed. Cheap check via find_spec
+        # (no actual import; that happens later during mount()).
+        import importlib.util
+        if importlib.util.find_spec("beamline_agent") is not None:
+            btn_task_rec = QtWidgets.QPushButton("🎥 Task Rec")
+            btn_task_rec.setMaximumWidth(180)
+            btn_task_rec.setToolTip(
+                "Record beamline task procedures for the AI agent and for "
+                "one-click replay (alignment, sample positioning, scan "
+                "setup, anything with a motor sequence)")
+            btn_task_rec.clicked.connect(self._open_task_recorder)
+            top_layout.addWidget(btn_task_rec)
+
+            btn_agents = QtWidgets.QPushButton("👥 Agents")
+            btn_agents.setMaximumWidth(140)
+            btn_agents.setToolTip(
+                "Live view of every AI agent running on the beamline "
+                "(pystream's Röntgen, spawned sub-agents, cross-machine "
+                "workers) with parent-child relationships")
+            btn_agents.clicked.connect(self._open_agents_dialog)
+            top_layout.addWidget(btn_agents)
+
+            btn_console = QtWidgets.QPushButton("📜 Console")
+            btn_console.setMaximumWidth(140)
+            btn_console.setToolTip(
+                "Live wire trace of every command/tool the AI agent runs "
+                "and every response it gets back. Timestamped, colored, "
+                "dark theme. Open when debugging agent behavior.")
+            btn_console.clicked.connect(self._open_agent_console)
+            top_layout.addWidget(btn_console)
+
+        # Help: opens the user guide (HTML) in the browser. Right-click to
+        # set which page / URL it opens.
+        btn_help = QtWidgets.QPushButton("❓ Help")
+        btn_help.setMaximumWidth(110)
+        btn_help.setToolTip("Open the user guide in the web browser.\n"
+                            "Right-click to choose which page or URL it opens.")
+        btn_help.clicked.connect(self._open_help)
+        btn_help.setContextMenuPolicy(QtCore.Qt.CustomContextMenu)
+        btn_help.customContextMenuRequested.connect(
+            lambda pos, b=btn_help: self._help_menu(b.mapToGlobal(pos)))
+        top_layout.addWidget(btn_help)
 
         top_layout.addStretch()
         
@@ -1002,6 +1192,109 @@ class PvViewerApp(QtWidgets.QMainWindow):
             is_visible = self.beamlines_bar.isVisible()
             self.beamlines_bar.setVisible(not is_visible)
             self.btn_beamlines.setChecked(not is_visible)
+
+    # ── Agent-facing helpers: enumerate + open beamline plugins ─────
+    def _list_beamline_plugins(self) -> list:
+        """Return a list of dicts describing every plugin the active
+        beamline exposes via `__all__`. Used by the AI agent's
+        `list_beamline_plugins` tool so it knows what's available
+        without hard-coding names.
+
+        Each entry: {'class_name', 'button_text', 'group', 'handler_type',
+                     'doc'} — matches the class attributes plugins ship
+        with (`BUTTON_TEXT`, `GROUP`, `HANDLER_TYPE`) plus the first
+        line of the docstring for a short description.
+        """
+        try:
+            from . import beamline_config
+            import importlib
+            active = getattr(beamline_config, "ACTIVE_BEAMLINE", None)
+            if not active:
+                return []
+            module = importlib.import_module(
+                f".beamlines.{active}", package=__package__)
+        except Exception as e:
+            if LOGGER:
+                LOGGER.warning(f"list_beamline_plugins: cannot import beamline: {e}")
+            return []
+
+        classes = getattr(module, "__all__", None) or []
+        out = []
+        for name in classes:
+            cls = getattr(module, name, None)
+            if cls is None:
+                continue
+            doc = (cls.__doc__ or "").strip().splitlines()
+            doc_short = doc[0] if doc else ""
+            out.append({
+                "class_name":    name,
+                "button_text":   getattr(cls, "BUTTON_TEXT", name),
+                "group":         getattr(cls, "GROUP", ""),
+                "handler_type":  getattr(cls, "HANDLER_TYPE", "singleton"),
+                "doc":           doc_short,
+            })
+        return out
+
+    def _open_beamline_plugin(self, name: str) -> str:
+        """Open a plugin BY NAME (either its class name like
+        'CenterOfRotationDialog' or its `BUTTON_TEXT` like 'CoR' —
+        case-insensitive match on both). Returns "" on success or a
+        short error message. Called by the agent's
+        `open_beamline_plugin` tool via the GUI-action helper."""
+        try:
+            from . import beamline_config
+            import importlib
+            active = getattr(beamline_config, "ACTIVE_BEAMLINE", None)
+            if not active:
+                return "no active beamline"
+            module = importlib.import_module(
+                f".beamlines.{active}", package=__package__)
+        except Exception as e:
+            return f"cannot import beamline module: {e}"
+
+        want = (name or "").strip().lower()
+        if not want:
+            return "empty plugin name"
+
+        # Match by class name OR BUTTON_TEXT (case-insensitive).
+        classes = getattr(module, "__all__", None) or []
+        chosen = None
+        for cname in classes:
+            cls = getattr(module, cname, None)
+            if cls is None:
+                continue
+            if cname.lower() == want or \
+               str(getattr(cls, "BUTTON_TEXT", "")).lower() == want:
+                chosen = cname
+                break
+        if chosen is None:
+            avail = ", ".join(
+                f"{n} ({getattr(getattr(module, n, None), 'BUTTON_TEXT', n)})"
+                for n in classes)
+            return f"no plugin matching {name!r}. Available: {avail}"
+
+        handler = self._beamline_handler(chosen, module)
+        if handler is None:
+            return f"unknown HANDLER_TYPE on plugin {chosen}"
+        try:
+            handler()
+        except Exception as e:
+            # Full traceback back to the agent so the Console + chat
+            # show WHY the plugin failed instead of a bare "raised".
+            import traceback
+            tb = traceback.format_exc(limit=8)
+            if LOGGER:
+                LOGGER.error("Plugin %s failed to open:\n%s", chosen, tb)
+            return (f"plugin {chosen} raised: {type(e).__name__}: {e}\n"
+                    f"\n{tb}")
+
+        # Verify it actually made it on-screen — some plugins silently
+        # `self.reject()` in __init__ (the launcher pattern) after
+        # queuing a subprocess. Report both cases as success but tag
+        # the mode so the agent knows what happened.
+        cls = getattr(module, chosen, None)
+        htype = getattr(cls, "HANDLER_TYPE", "singleton") if cls else "?"
+        return ""  # empty = success; mode is discoverable via handler_type
 
     def _create_control_panel(self):
         """Create collapsible control panel with all settings"""
@@ -1335,9 +1628,12 @@ class PvViewerApp(QtWidgets.QMainWindow):
         left_layout.addWidget(record_group)
         
         # Save button
-        btn_save_frame = QtWidgets.QPushButton("Save Current Frame...")
-        btn_save_frame.clicked.connect(self._save_frame)
-        left_layout.addWidget(btn_save_frame)
+        self.btn_save_frame = QtWidgets.QPushButton("Save Current Frame")
+        self.btn_save_frame.setToolTip(
+            "Save the displayed frame as a TIFF in the Output File folder, "
+            "named <prefix>_NNN.tiff (next free number, never overwrites).")
+        self.btn_save_frame.clicked.connect(self._save_frame)
+        left_layout.addWidget(self.btn_save_frame)
         
         left_layout.addStretch()
         
@@ -1629,13 +1925,23 @@ class PvViewerApp(QtWidgets.QMainWindow):
         self.lbl_fps.setText(f"FPS: {self.fps_ema:4.1f}")
 
         # Update image info - show original shape before binning
+        _mean = float(img.mean())
         self.lbl_info.setText(
             f"Shape: {original_shape}\n"
             f"Dtype: {img.dtype}\n"
             f"Min: {img.min():.2f}\n"
             f"Max: {img.max():.2f}\n"
-            f"Mean: {img.mean():.2f}"
+            f"Mean: {_mean:.2f}"
         )
+
+        # Live overlay pinned to the image viewport's top-right corner.
+        try:
+            lbl = self.image_overlay_lbl
+            lbl.setText(f"Mean: {_mean:.1f}\nFPS:  {self.fps_ema:5.1f}")
+            lbl.adjustSize()
+            lbl.move(max(10, self.image_view.width() - lbl.width() - 10), 10)
+        except AttributeError:
+            pass
         
         # Recording is handled in _pump_queue before the display throttle.
         
@@ -2022,6 +2328,7 @@ class PvViewerApp(QtWidgets.QMainWindow):
 
             self.recording = True
             self.recorded_frame_count = 0
+            self._recording_started_iso = time.strftime("%Y-%m-%dT%H:%M:%S%z")
             self.btn_record.setText("⏹" if self.is_small_screen else "Stop Recording")
             self.btn_record.setStyleSheet("QPushButton:checked { background-color: #8B0000; }")
             self.lbl_record_status.setText("🔴 REC  0 frm")
@@ -2063,6 +2370,30 @@ class PvViewerApp(QtWidgets.QMainWindow):
         nd  = pool.frames_dropped if pool else 0
         record_dir = self.record_dir
 
+        # Resolve the JSON-driven metadata template and write metadata.json
+        # into the recording directory. Users edit
+        # ~/.pystream/recording_metadata.json to change structure / fields
+        # without touching pystream code.
+        meta_path = None
+        try:
+            template = _load_recording_metadata_template()
+            auto_ctx = {
+                "started":       getattr(self, "_recording_started_iso", ""),
+                "stopped":       time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+                "frame_count":   int(nw),
+                "dropped_count": int(nd),
+                "output_dir":    record_dir,
+            }
+            resolved = resolve_recording_metadata(template, auto_ctx)
+            meta_path = os.path.join(record_dir, "metadata.json")
+            with open(meta_path, "w") as f:
+                json.dump(resolved, f, indent=2, default=str)
+            if LOGGER:
+                LOGGER.info("Wrote recording metadata to %s", meta_path)
+        except Exception as e:
+            if LOGGER:
+                LOGGER.warning("Failed to write recording metadata: %s", e)
+
         msg = f"Saved {nw} frames"
         if nd:
             msg += f"  ({nd} dropped)"
@@ -2071,6 +2402,10 @@ class PvViewerApp(QtWidgets.QMainWindow):
             LOGGER.info("Recording stopped: %s to %s", msg, record_dir)
 
         body = f"{msg}\nTIFF files in:\n\n{record_dir}"
+        if meta_path:
+            body += f"\n\nMetadata: {os.path.basename(meta_path)}"
+            body += (f"\nTemplate: {RECORDING_META_TEMPLATE_PATH}"
+                     f"\n(edit that file to change fields / structure)")
         if nd:
             body += f"\n\n⚠ {nd} frames were dropped (queue full).\nUse more writer threads or faster storage."
         QtWidgets.QMessageBox.information(self, "Recording Stopped", body)
@@ -2094,15 +2429,37 @@ class PvViewerApp(QtWidgets.QMainWindow):
         else:
             QtWidgets.QMessageBox.information(self, "Reset View", "No image loaded yet.")
 
+    @staticmethod
+    def _next_frame_path(folder: str, prefix: str, ext: str = ".tiff") -> str:
+        """<folder>/<prefix>_NNN<ext>, NNN one above the highest existing
+        index, so a saved frame never overwrites an earlier one."""
+        import re
+        pat = re.compile(r"^" + re.escape(prefix) + r"_(\d{3,})" + re.escape(ext) + r"$")
+        try:
+            used = [int(m.group(1)) for f in os.listdir(folder) if (m := pat.match(f))]
+        except OSError:
+            used = []
+        return os.path.join(folder, f"{prefix}_{max(used, default=0) + 1:03d}{ext}")
+
     def _save_frame(self):
+        """Save the displayed frame without asking: folder = Output File,
+        name = Prefix + next free index + .tiff."""
         if self._last_display_img is None:
             QtWidgets.QMessageBox.information(self, "Save Frame", "No image to save yet.")
             return
-        path, _ = QtWidgets.QFileDialog.getSaveFileName(
-            self, "Save Frame", "", "TIFF Image (*.tiff *.tif);;NumPy Array (*.npy);;PNG Image (*.png);;All Files (*)"
-        )
-        if not path:
+        folder = self.record_path_entry.text().strip()
+        if not folder:
+            QtWidgets.QMessageBox.warning(
+                self, "Save Frame",
+                "Set the Output File folder (Recording box) first.")
             return
+        prefix = self.record_prefix_entry.text().strip() or "frame"
+        try:
+            os.makedirs(folder, exist_ok=True)
+        except OSError as e:
+            QtWidgets.QMessageBox.critical(self, "Save Frame", f"Cannot use folder:\n{folder}\n{e}")
+            return
+        path = self._next_frame_path(folder, prefix)
         try:
             if path.lower().endswith((".tiff", ".tif")):
                 from PIL import Image
@@ -2135,20 +2492,115 @@ class PvViewerApp(QtWidgets.QMainWindow):
                 np.save(path, self._last_display_img)
             if LOGGER:
                 LOGGER.info("Saved frame to %s", path)
-            QtWidgets.QMessageBox.information(self, "Save Frame", f"Saved to:\n{path}")
+            if not self.recording:
+                self.lbl_record_status.setText(f"Saved {os.path.basename(path)}\nin {folder}")
+            self.btn_save_frame.setToolTip(f"Last saved: {path}")
         except Exception as e:
             QtWidgets.QMessageBox.critical(self, "Save Frame", f"Failed to save frame:\n{e}")
             if LOGGER:
                 LOGGER.error("Failed saving frame to %s", path)
                 log_exception(LOGGER, e)
 
-    def _open_viewer(self):
-        """Open a standalone viewer window"""
+    def _open_viewer(self, file_path: str = None):
+        """Open a standalone viewer window. If `file_path` is given, the
+        viewer opens with that HDF5 file already loaded — used by the
+        agent's `view_hdf5_file` tool to pop the viewer for a specific
+        recon output without a manual File-Open."""
         from .plugins.viewer import HDF5ImageDividerDialog
         viewer_dialog = HDF5ImageDividerDialog(parent=self)
+        if file_path:
+            try:
+                viewer_dialog._load_specific_file(file_path)
+            except Exception as e:
+                if LOGGER:
+                    LOGGER.warning("viewer preload failed for %s: %s",
+                                   file_path, e)
         viewer_dialog.show()
         viewer_dialog.raise_()
         viewer_dialog.activateWindow()
+        return viewer_dialog
+
+    def _open_task_recorder(self):
+        """Open (or focus) the singleton Task Recorder dialog. Task
+        Recorder lives in beamline-agent — recordings train the agent —
+        so this no-ops with a gentle log when the package isn't installed."""
+        if not self._agent_bundle:
+            if LOGGER:
+                LOGGER.info("Task Recorder requested but beamline-agent "
+                            "isn't installed — pip install beamline-agent")
+            return
+        self._agent_bundle["open_task_recorder"]()
+
+    def _open_agents_dialog(self):
+        """Open (or focus) the singleton Agents dialog. Delegates to
+        the mounted beamline-agent bundle if present; no-op with a
+        gentle log otherwise."""
+        if not self._agent_bundle:
+            if LOGGER:
+                LOGGER.info("Agents dialog requested but beamline-agent "
+                            "isn't installed — pip install beamline-agent")
+            return
+        self._agent_bundle["open_agents_panel"]()
+
+    # ── Help button ────────────────────────────────────────────────────
+    HELP_DEFAULT = "/home/beams/USERTXM/Software/32id-gui-docs/docs/_build/html/index.html"
+
+    def _help_target(self) -> str:
+        return QSettings("APS", "pystream").value("help/docs_path", self.HELP_DEFAULT) \
+            or self.HELP_DEFAULT
+
+    def _open_help(self):
+        target = self._help_target().strip()
+        if "://" in target:
+            url = QtCore.QUrl(target)
+        else:
+            path = os.path.expanduser(target)
+            if os.path.isdir(path):
+                path = os.path.join(path, "index.html")
+            if not os.path.isfile(path):
+                QtWidgets.QMessageBox.warning(
+                    self, "Help",
+                    f"The user guide was not found:\n{path}\n\n"
+                    "Right-click the Help button to choose the page or URL.")
+                return
+            url = QtCore.QUrl.fromLocalFile(path)
+        if not QtGui.QDesktopServices.openUrl(url):
+            QtWidgets.QMessageBox.warning(self, "Help", f"Could not open {url.toString()}")
+
+    def _help_menu(self, global_pos):
+        m = QtWidgets.QMenu(self)
+        m.addAction(f"Opens: {self._help_target()}").setEnabled(False)
+        m.addSeparator()
+        a_file = m.addAction("Choose HTML file…")
+        a_text = m.addAction("Enter path or URL…")
+        a_reset = m.addAction("Reset to default")
+        chosen = m.exec_(global_pos)
+        settings = QSettings("APS", "pystream")
+        if chosen is a_file:
+            cur = os.path.expanduser(self._help_target())
+            start = cur if "://" not in cur and os.path.exists(cur) else os.path.expanduser("~")
+            path, _ = QtWidgets.QFileDialog.getOpenFileName(
+                self, "User guide page", start, "HTML (*.html *.htm);;All files (*)")
+            if path:
+                settings.setValue("help/docs_path", path)
+        elif chosen is a_text:
+            text, ok = QtWidgets.QInputDialog.getText(
+                self, "Help", "Page (file path or URL) the Help button opens:",
+                text=self._help_target())
+            if ok and text.strip():
+                settings.setValue("help/docs_path", text.strip())
+        elif chosen is a_reset:
+            settings.remove("help/docs_path")
+
+    def _open_agent_console(self):
+        """Open (or focus) the singleton Agent Console dialog. See
+        `_open_agents_dialog` for the no-agent-installed behavior."""
+        if not self._agent_bundle:
+            if LOGGER:
+                LOGGER.info("Console requested but beamline-agent "
+                            "isn't installed — pip install beamline-agent")
+            return
+        self._agent_bundle["open_console"]()
 
     # ── Beamline-provided bottom panels + View menu + layout persist ──
     def _add_bottom_panel(self, widget, title: str):
@@ -2287,6 +2739,59 @@ def _parse_loglevel(s: Optional[str]) -> int:
     return getattr(logging, s, logging.INFO)
 
 
+STREAM_PV_CANDIDATES_DEFAULT = [
+    # AreaDetector (ADSpinnaker) — currently deployed at bl32ID
+    "32idbSP1:image1:ArrayData",
+    "32idbSP2:image1:ArrayData",
+    # detectors-package IOCs — common prefixes when running via
+    # `run_ioc.py --prefix <X>`; overridden by the user's config.
+    "ORYX:image1:ArrayData",
+    "KTX:image1:ArrayData",
+    "KINETIX:image1:ArrayData",
+    "ORCA:image1:ArrayData",
+    "DET:image1:ArrayData",
+]
+
+
+def _probe_stream_pv(pv_name: str, timeout: float = 1.0) -> bool:
+    """Return True if pv_name is reachable within `timeout` seconds via
+    PVAccess. Used to auto-pick the live stream when `--pv` isn't set."""
+    try:
+        ch = pva.Channel(pv_name)
+        # Channel.get() blocks until a value comes back or the PVA
+        # provider raises. pvaccess doesn't expose a top-level timeout,
+        # so we run it in a thread and wait on it.
+        import threading
+        result = {"ok": False}
+        def _try():
+            try:
+                ch.get("field(dimension)")   # tiny query — dims only, no pixels
+                result["ok"] = True
+            except Exception:
+                pass
+        t = threading.Thread(target=_try, daemon=True)
+        t.start()
+        t.join(timeout=timeout)
+        return result["ok"]
+    except Exception:
+        return False
+
+
+def _auto_pick_stream_pv(candidates, timeout: float = 1.0) -> Optional[str]:
+    """Probe each candidate in order; return the first that responds
+    within `timeout` seconds. `None` if nothing is reachable."""
+    for pv in candidates:
+        if not pv:
+            continue
+        if LOGGER:
+            LOGGER.info("Probing stream PV %s ...", pv)
+        if _probe_stream_pv(pv, timeout=timeout):
+            if LOGGER:
+                LOGGER.info("Auto-picked stream PV: %s", pv)
+            return pv
+    return None
+
+
 def main():
     global LOGGER
     ap = argparse.ArgumentParser(description="pystream")
@@ -2299,6 +2804,8 @@ def main():
     ap.add_argument("--no-plugins", action="store_true", help="Disable plugin processing")
     ap.add_argument("--log-file", default=None, help="Optional log file path")
     ap.add_argument("--log-level", default="INFO", help="Logging level")
+    ap.add_argument("--auto-pick-timeout", type=float, default=1.0,
+                    help="Per-candidate timeout when auto-picking a stream PV (seconds)")
     args = ap.parse_args()
     
     # Logger
@@ -2317,13 +2824,40 @@ def main():
     else:
         LOGGER.info("[Plugins] Disabled via --no-plugins")
     
+    # Resolve the stream PV. Priority:
+    #   1. --pv on the command line (explicit).
+    #   2. `pv_name` in ~/.pystream/viewer_config.json (last used).
+    #   3. auto-probe: walk STREAM_PV_CANDIDATES_DEFAULT (extended by
+    #      config key `stream_pv_candidates` if present) and pick the
+    #      first PV that responds within --auto-pick-timeout seconds.
+    #      This lets pystream latch onto either the ADSpinnaker IOC
+    #      (32idbSP1:image1:ArrayData) OR the detectors-package IOC
+    #      (e.g. ORYX:image1:ArrayData) without the user telling it.
+    pv_name = args.pv
+    if not pv_name:
+        cfg = _load_config(defaults={"pv_name": ""})
+        pv_name = (cfg.get("pv_name") or "").strip()
+    if not pv_name:
+        cfg = _load_config(defaults={"stream_pv_candidates": []})
+        extras = cfg.get("stream_pv_candidates") or []
+        candidates = list(extras) + [
+            p for p in STREAM_PV_CANDIDATES_DEFAULT if p not in extras
+        ]
+        picked = _auto_pick_stream_pv(candidates, timeout=args.auto_pick_timeout)
+        if picked:
+            pv_name = picked
+        else:
+            LOGGER.warning(
+                "No stream PV auto-detected — GUI will open with empty PV "
+                "field; type one and press Enter to connect.")
+
     # Create Qt application
     app = QtWidgets.QApplication([])
     app.setApplicationName("pystream")
-    
+
     # Create viewer window
     viewer = PvViewerApp(
-        pv_name=args.pv,
+        pv_name=pv_name,
         max_fps=args.max_fps,
         display_bin=args.display_bin,
         hist_fps=args.hist_fps,

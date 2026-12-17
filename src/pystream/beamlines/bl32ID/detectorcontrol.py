@@ -253,61 +253,113 @@ class DetectorControlDialog(QtWidgets.QDialog):
             self.binx_spin.setValue(int(binx_val))
         if biny_val:
             self.biny_spin.setValue(int(biny_val))
-        # MaxSizeX/Y_RBV is in binned units — recover unbinned sensor size
-        if max_x_val and binx_val:
-            self._max_sizex = int(max_x_val) * int(binx_val)
-        if max_y_val and biny_val:
-            self._max_sizey = int(max_y_val) * int(biny_val)
+        # MaxSizeX/Y_RBV is the unbinned sensor size (constant per camera
+        # in standard ADCore); do NOT multiply by BinX/Y. On a 3232-wide
+        # sensor with BinX=2, this used to store _max_sizex=6464, then
+        # _apply_binning wrote SizeX=3232 — 2× the valid max for the
+        # binned range — and the IOC clamped or rejected the write.
+        if max_x_val:
+            self._max_sizex = int(max_x_val)
+        if max_y_val:
+            self._max_sizey = int(max_y_val)
 
         self._refresh_computed_sizes()
         self._log_message(f"Read: BinX={binx_val}, BinY={biny_val}, MaxSizeX={max_x_val}, MaxSizeY={max_y_val}")
 
     def _refresh_computed_sizes(self):
-        """Recompute SizeX/SizeY from max sensor size and current binning."""
+        """SizeX/SizeY that Apply will send.
+
+        ADKinetix (like standard ADCore) uses ADSizeX in *unbinned* sensor
+        pixels — the region on the sensor, NOT the output image size. Full
+        frame at any binning is SizeX = MaxSizeX_RBV, constant. The output
+        image is SizeX / BinX pixels wide.
+
+        Showing the actual SizeX we'll caput (unbinned) rather than the
+        output image dims — was previously dividing here, which made the
+        spin box display half-sensor values at Bin>1 and matched the
+        (wrong) write in _apply_binning.
+        """
         if self._max_sizex is None or self._max_sizey is None:
             return
-        self.sizex_spin.setValue(self._max_sizex // self.binx_spin.value())
-        self.sizey_spin.setValue(self._max_sizey // self.biny_spin.value())
+        self.sizex_spin.setValue(self._max_sizex)
+        self.sizey_spin.setValue(self._max_sizey)
 
     def _apply_binning(self):
-        """Apply binning values to detector, computing SizeX/SizeY from max sensor size."""
+        """Apply BinX/BinY targeting the FULL detector frame.
+
+        Oryx / ADSpinnaker: binning is HARDWARE. Writing BinX causes
+        the sensor to natively output fewer pixels, and MaxSizeX_RBV
+        auto-updates to reflect the new max (6464→3232→1616 for
+        bin 1→2→4). SizeX is in the current post-bin pixel space, so
+        full frame = SizeX = MaxSizeX_RBV (current), no math.
+
+        Order:
+          1. MinX=0, MinY=0 (clear any prior ROI so BinX write isn't
+             constrained by a leftover slice).
+          2. BinX, BinY (driver internally recomputes MaxSizeX/Y_RBV).
+          3. Re-read the new MaxSizeX/Y_RBV.
+          4. SizeX = new MaxSizeX_RBV, SizeY = new MaxSizeY_RBV.
+        caput -c between steps so each write settles before the next.
+        """
+        import subprocess, time as _time
         prefix = self.pv_prefix_input.text()
         binx = self.binx_spin.value()
         biny = self.biny_spin.value()
 
-        if self._max_sizex is None or self._max_sizey is None:
+        # 1-2. MinX=0/MinY=0, then BinX/BinY. Order in single loop, blocking.
+        for pv, val in [
+            (f"{prefix}:MinX", 0),
+            (f"{prefix}:MinY", 0),
+            (f"{prefix}:BinX", binx),
+            (f"{prefix}:BinY", biny),
+        ]:
+            if not self._set_pv_value(pv, val):
+                self._log_message(f"WARN {pv}={val} caput failed")
+
+        # 3. Give the driver a beat to update MaxSizeX/Y_RBV after the bin change.
+        _time.sleep(0.2)
+
+        # Re-read MaxSizeX/Y_RBV FRESH from the IOC (don't trust the
+        # cached self._max_sizex — it might reflect the pre-bin value).
+        try:
+            max_x = int(float(subprocess.run(
+                ["caget", "-t", f"{prefix}:MaxSizeX_RBV"],
+                capture_output=True, text=True, timeout=2.0,
+            ).stdout.strip()))
+            max_y = int(float(subprocess.run(
+                ["caget", "-t", f"{prefix}:MaxSizeY_RBV"],
+                capture_output=True, text=True, timeout=2.0,
+            ).stdout.strip()))
+        except Exception as e:
+            self._log_message(f"Failed to re-read MaxSizeX/Y_RBV: {e}")
             QtWidgets.QMessageBox.warning(
                 self, "Error",
-                "Max sensor size not available. Click 'Read Current' first."
-            )
+                "Could not re-read MaxSizeX/Y_RBV after setting binning.")
             return
 
-        sizex = self._max_sizex // binx
-        sizey = self._max_sizey // biny
+        # 4. Set SizeX/SizeY to the new max (full frame at this binning).
+        self._max_sizex = max_x
+        self._max_sizey = max_y
+        for pv, val in [
+            (f"{prefix}:SizeX", max_x),
+            (f"{prefix}:SizeY", max_y),
+        ]:
+            if not self._set_pv_value(pv, val):
+                self._log_message(f"WARN {pv}={val} caput failed")
 
-        success = True
-        if not self._set_pv_value(f"{prefix}:BinX", binx):
-            success = False
-        if not self._set_pv_value(f"{prefix}:BinY", biny):
-            success = False
-        if not self._set_pv_value(f"{prefix}:SizeX", sizex):
-            success = False
-        if not self._set_pv_value(f"{prefix}:SizeY", sizey):
-            success = False
-
-        if success:
-            self.sizex_spin.setValue(sizex)
-            self.sizey_spin.setValue(sizey)
-            self._log_message(f"Applied: BinX={binx}, BinY={biny}, SizeX={sizex}, SizeY={sizey}")
-            QtWidgets.QMessageBox.information(
-                self, "Success",
-                f"Binning applied: BinX={binx}, BinY={biny}\nSizeX={sizex}, SizeY={sizey}"
-            )
-        else:
-            QtWidgets.QMessageBox.warning(
-                self, "Error",
-                "Failed to apply binning. Check log for details."
-            )
+        self.sizex_spin.setValue(max_x)
+        self.sizey_spin.setValue(max_y)
+        self._log_message(
+            f"Applied full frame: BinX={binx} BinY={biny}  "
+            f"MaxSizeX/Y_RBV → {max_x}×{max_y}  "
+            f"SizeX/Y ← {max_x}×{max_y}"
+        )
+        QtWidgets.QMessageBox.information(
+            self, "Success",
+            f"Full-frame binning applied:\n"
+            f"BinX={binx}, BinY={biny}\n"
+            f"Output image: {max_x} × {max_y}"
+        )
 
     def _read_roi(self):
         """Read current ROI values from crop PVs."""
@@ -773,6 +825,10 @@ class DetectorControlDialog(QtWidgets.QDialog):
             "crop_prefix": self.crop_prefix_input.text(),
             "vertical_flip": self.vertical_flip_check.isChecked(),
         })
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._load_current_values()
 
     def closeEvent(self, event):
         self._persist_settings()

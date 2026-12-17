@@ -13,7 +13,7 @@ from `__all__` in [bl32ID/__init__.py](../../src/pystream/beamlines/bl32ID/__ini
 |---|---|
 | **Alignment ▾** | Mosalign, CoR, AlignPart, QGMax |
 | **Detector ▾** | Detector |
-| **Scans ▾** | XANES, XANES 2D, DataMap, aTomo |
+| **Scans ▾** | XANES, XANES 2D, DataMap, 2D Time Series, aTomo |
 | **Viewers ▾** | XANES 2D Viewer |
 | **Calculators ▾** | TXM Optics, X-ray Tools |
 | **Test ▾** | AutoROT, AutoCenter, Autofocus *(under development)* |
@@ -121,17 +121,78 @@ subprocess — the GUI is a thin CA client onto the daemon.
 
 ### DataMap
 
-Runs a 2D projection (sample + flat) or a Tomoscan at every row of a
-user-defined motor positions table.
+A mosaic of X-Y positions. At each position, tick any of **Image**,
+**2D XANES**, **Tomo** and **3D XANES**; they run in that order.
 
-- *Add Motor Column* on the Positions tab adds a motor; fill its PV on
-  the **Motor PVs** tab.
-- *Add Row* adds a blank point; *Capture Live Values → New Row*
-  snapshots current motor RBVs.
-- Pick **2D Projection** or **Tomoscan** under *Mode* — applies to every
-  row. Expand the matching section to edit its parameters.
-- *Run Selected Row* runs one point; *Run All* runs them in order.
+- **Mosaic grid**: set start, step and number of points for X and Y, then
+  *Generate grid*. Rows are in serpentine order, so the stage doesn't fly
+  back across the map between rows. *Start = current position* fills in
+  the start values from the motors. *+ Current position* adds one row.
+  An empty X or Y cell means "don't move that axis", so *+ Row (stay
+  here)* adds a row that runs wherever the sample is.
+- **Ticking actions**: click a column title (Image, 2D XANES, …) to tick
+  or untick it for the selected rows, or for all rows when none are
+  selected.
+- **Scan parameters come from the plugin that owns them.** DataMap shows
+  a summary of each under *Scan parameters*.
+  - *2D XANES*: whatever the XANES 2D GUI last saved with **Save
+    Settings**, plus bl_gui's ZP calibration. The DATA position is
+    replaced by the map position.
+  - *Tomo*: the TomoScan IOC's current settings (bl_gui → TomoScan), run
+    with the standard `tomoscan single` command in the tomoscan conda env.
+    If the server isn't running or is busy, that position fails with
+    tomoscan's own message.
+  - *3D XANES*: energies from `32id:TXMOptics:XanesStart/End/Step`, with
+    one tomography per energy using the TomoScan settings.
+  - *Image*: DataMap's own exposure and flat position (*Image settings*).
+- **PVs tab**: the X/Y motor PVs, the detector, and the TomoScan prefix.
+- **SampleIn handling**: after flat fields, TomoScan moves the sample to
+  `SampleInX`/`SampleInY`. Before each Tomo or 3D XANES, DataMap sets
+  them to the current position and restores them afterwards.
+- *Run All* runs every position with at least one action ticked; *Run
+  Selected* runs only the selected rows. *Stop* aborts the running scan.
+- **Repeat N × every X min** repeats the whole run, for time series. The
+  interval runs from the start of one repeat to the start of the next;
+  if a repeat takes longer, the next one starts right away. For a time
+  series of tomographies at one position, use one *+ Row (stay here)*
+  with only Tomo ticked.
 
+### 2D Time Series
+
+Every *Y* minutes, *N* times: take *X* images at the sample position, then
+*F* reference images at the reference position.
+
+- **Load from XANES 2D** fills in the sample and reference positions, the
+  motor and camera PVs, the exposure and the fast shutter, all from the
+  XANES 2D plugin's saved settings. Everything stays editable. *Sample /
+  Reference = current* read the positions from the motors.
+- **Timing:** the interval runs from the start of one repeat to the start
+  of the next. Between repeats the sample waits at the reference position
+  with the fast shutter closed.
+- **B-station shutter:** when the interval is a minute or more it is also closed
+  (`32idb:rshtrB:Close.PROC`). Before the next repeat it is opened again,
+  and the series waits for `PB:32ID:STA_B_SBS_CLSD_PL` to report open. If
+  the PSS doesn't open it within 30 s, the series stops with an error
+  rather than taking dark images. XANES 2D's repeats do the same.
+- **Choosing shutters:** *Use fast shutter* and *Use B-station shutter*
+  (in XANES 2D: *Use fast shutter* and *Close B-station shutter between
+  repeats*) decide whether each shutter is touched at all. When unticked,
+  that shutter is never opened, closed or restored. DataMap's 2D XANES
+  action follows the choice saved in XANES 2D.
+- **File name:** the output is saved as `<name>_001.h5`, then `_002`, and
+  so on, always the next free number, so nothing is overwritten. The step
+  log goes next to it as `<name>_NNN.log`.
+- **Lost frames:** an image that doesn't arrive is logged and skipped.
+  The series stops only after 5 lost images in a row.
+- **One HDF5 file**, written as it goes, so Stop keeps everything taken
+  so far:
+  - `/exchange/data`, `/exchange/data_white`: images
+  - `/measurement/timeseries/*_repeat`, `*_time`: repeat number and time
+    of each image
+  - `sample_rbv`, `reference_rbv`: readbacks per repeat
+  - `/measurement/positions`: target positions and motor PVs
+- **At the end**, the camera (ImageMode, NumImages, AcquireTime, Acquire)
+  and the shutter go back to what they were before the start.
 ### Röntgen (AI)
 
 Core pystream feature — always visible as a bottom panel, not a bl32ID

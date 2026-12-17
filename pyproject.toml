@@ -19,13 +19,24 @@ dependencies = [
   "pyqtgraph>=0.13.0",
   "Pillow>=9.0",
   "h5py>=3.0",
-  "anthropic>=0.50",       # Anthropic Messages API client (AI plugin)
-  "openai>=1.40",          # OpenAI Chat Completions client (AI plugin)
+  # PVHub (verified caputs with monitor-echo) + AppBus (intra-app Qt
+  # signals). Every plugin/dialog goes through self.hub / self.bus
+  # instead of subprocess caget/caput or ~/.pystream/*_request.json
+  # handshakes — see CLAUDE.md.
+  "bmsg @ git+https://github.com/mittoalb/bmsg.git",
 ]
 
 [project.optional-dependencies]
 vispy = ["vispy>=0.14.0"]
-docs = ["sphinx>=6.0", "sphinx-rtd-theme", "myst-parser>=3.0"]
+docs = [
+  "sphinx>=6.0",
+  "sphinx-rtd-theme",
+  "myst-parser>=3.0",
+  "sphinxcontrib-mermaid>=0.9",
+]
+# `ai` mounts the AI Agent + Console + Agents panel. Without it,
+# pystream runs normally (viewer + plugins + HDF5) — just no agent.
+ai = ["beamline-agent"]
 bl32ID = [
   "xanes-gui @ git+https://github.com/mittoalb/xanes_gui.git",
   "mosalign @ git+https://github.com/mittoalb/mosalign.git",
@@ -35,7 +46,7 @@ bl19BM = [
   # that need extra Python libraries. Add here as you register plugins,
   # e.g.  "some-tool @ git+https://github.com/…",
 ]
-all = ["vispy>=0.14.0"]
+all = ["vispy>=0.14.0", "beamline-agent"]
 dev = ["black", "flake8", "pytest"]
 
 [project.scripts]
@@ -53,3 +64,4 @@ include = ["pystream*"]
 
 [tool.setuptools.package-data]
 pystream = ["pipelines/*.json"]
+"pystream.beamlines.bl32ID" = ["slackbot/*.sh", "slackbot/*.py"]

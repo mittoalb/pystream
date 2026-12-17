@@ -26,9 +26,9 @@ class XANES2DGuiDialog(QtWidgets.QDialog):
 
     def _launch(self):
         possible_paths = [
+            os.path.expanduser("~/Software/xanes_gui/xanes_gui/gui_2d.py"),
             "/home/beams/AMITTONE/Software/xanes_gui/xanes_gui/gui_2d.py",
             "/home/beams0/AMITTONE/Software/xanes_gui/xanes_gui/gui_2d.py",
-            os.path.expanduser("~/Software/xanes_gui/xanes_gui/gui_2d.py"),
         ]
 
         script_path = next((p for p in possible_paths if os.path.exists(p)), None)
