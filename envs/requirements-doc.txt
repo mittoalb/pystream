@@ -6,3 +6,4 @@ nbsphinx
 pandoc
 jupyter
 docutils
+sphinxcontrib-mermaid
