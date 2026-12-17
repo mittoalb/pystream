@@ -2185,13 +2185,30 @@ def get_tool(name: str) -> Callable | None:
     return None
 
 
+def _available(t: dict) -> bool:
+    """Optional tools (e.g. dmagic) carry an "available" callable;
+    they are left out of the specs when what they need is not installed or
+    configured, so the agent works the same without them."""
+    check = t.get("available")
+    if check is None:
+        return True
+    try:
+        return bool(check())
+    except Exception:
+        return False
+
+
+def available_tools() -> list[dict]:
+    return [t for t in TOOLS if _available(t)]
+
+
 def anthropic_tool_specs() -> list[dict]:
     """Return TOOLS in the shape the Anthropic Messages API expects."""
     return [{
         "name": t["name"],
         "description": t["description"],
         "input_schema": t["schema"],
-    } for t in TOOLS]
+    } for t in available_tools()]
 
 
 def openai_tool_specs() -> list[dict]:
@@ -2203,7 +2220,14 @@ def openai_tool_specs() -> list[dict]:
             "description": t["description"],
             "parameters": t["schema"],
         },
-    } for t in TOOLS]
+    } for t in available_tools()]
+
+
+def system_prompt_addendum() -> str:
+    """SYSTEM_PROMPT_ADDENDUM plus the "prompt" text of optional tools that
+    are available right now."""
+    extra = [t["prompt"].strip() for t in available_tools() if t.get("prompt")]
+    return SYSTEM_PROMPT_ADDENDUM + ("\n\n" + "\n\n".join(extra) + "\n" if extra else "")
 
 
 # ═══════════════════════════════════════════════════════════════════════

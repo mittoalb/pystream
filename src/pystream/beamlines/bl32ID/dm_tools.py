@@ -7,20 +7,25 @@ Python (JSON on stdin/stdout). See dm_bridge.py for what each action does.
 
   dm_query   read-only, no dialog
   dm_manage  WRITE (in WRITE_TOOLS -> Yes/No dialog)
+
+Optional: when the dm env python is not found the tools are not offered.
 """
 
+import glob
 import json
 import os
 import re
+import shutil
 import subprocess
+import sys
 
 _BRIDGE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "dm_bridge.py")
-_DM_SETUP = "/home/dm_id/etc/dm.setup.sh"
-_PY_CANDIDATES = (
-    os.environ.get("PYSTREAM_DM_PYTHON", ""),
-    os.path.expanduser("~/conda/anaconda/envs/dm/bin/python"),
-    "/home/beams/USERTXM/conda/anaconda/envs/dm/bin/python",
-)
+# Nothing here is site-specific; everything is discovered (env vars win):
+#   PYSTREAM_DM_PYTHON  python of an env that has dmagic (default: a conda env
+#                       named "dm" next to the running env, or the env of the
+#                       `dmagic` command on PATH)
+#   DM_SETUP_FILE       APS DM station setup script to take DM_* settings from
+#                       (default: /home/dm_*/etc/dm.setup.sh, if any)
 _MAX_STR = 600          # long ESAF descriptions etc. are trimmed
 _MAX_LIST = 150
 
@@ -32,21 +37,47 @@ WRITE_ACTIONS = ("create", "create_manual", "add_users", "remove_users",
                  "email", "delete", "set_config")
 
 
+def _conda_roots():
+    roots = []
+    for p in (sys.prefix, os.environ.get("CONDA_PREFIX", "")):
+        if p and os.path.basename(os.path.dirname(p)) == "envs":
+            roots.append(os.path.dirname(os.path.dirname(p)))
+        elif p:
+            roots.append(p)
+    exe = os.environ.get("CONDA_EXE", "")
+    if exe:
+        roots.append(os.path.dirname(os.path.dirname(exe)))
+    return list(dict.fromkeys(roots))
+
+
+def _has_dmagic(py):
+    env = os.path.dirname(os.path.dirname(py))
+    return bool(glob.glob(os.path.join(env, "lib", "python3*", "site-packages", "dmagic")))
+
+
 def _python():
-    for p in _PY_CANDIDATES:
-        if p and os.access(p, os.X_OK):
+    """Python of an environment that has dmagic, or None (tools not offered)."""
+    cands = [os.environ.get("PYSTREAM_DM_PYTHON", "")]
+    cands += [os.path.join(r, "envs", "dm", "bin", "python") for r in _conda_roots()]
+    exe = shutil.which("dmagic")
+    if exe:
+        cands.append(os.path.join(os.path.dirname(exe), "python"))
+    for p in cands:
+        if p and os.access(p, os.X_OK) and _has_dmagic(p):
             return p
     return None
 
 
 def _env():
     """The agent may be started without the DM_* exports from ~/.bashrc;
-    take the missing ones from the beamline's dm.setup.sh (plain
+    take the missing ones from the station's DM setup script (plain
     `export DM_X=...` lines only; the script itself activates another
     conda env, so it is not sourced)."""
     env = dict(os.environ)
+    setup = os.environ.get("DM_SETUP_FILE") or next(
+        iter(sorted(glob.glob("/home/dm_*/etc/dm.setup.sh"))), "")
     try:
-        with open(_DM_SETUP) as f:
+        with open(setup) as f:
             for line in f:
                 m = re.match(r"\s*export\s+(DM_\w+)=(.*)$", line)
                 if m and m.group(1) not in env:
@@ -74,7 +105,7 @@ def _trim(o):
 def _call(req: dict, timeout: int) -> dict:
     py = _python()
     if py is None:
-        return {"ok": False, "error": "dm conda env python not found "
+        return {"ok": False, "error": "no python environment with dmagic found "
                 "(set PYSTREAM_DM_PYTHON)"}
     try:
         p = subprocess.run([py, "-I", _BRIDGE], input=json.dumps(req),
@@ -148,6 +179,7 @@ DM_TOOLS = [
             "slides_url (gup: tomolog Google Slides deck). "
             "Returns {ok, result, log, error}."),
         "func": tool_dm_query,
+        "available": lambda: _python() is not None,   # dm conda env present
         "schema": {"type": "object", "properties": {
             "action": {"type": "string", "enum": list(READ_ACTIONS)},
             **_COMMON,
@@ -178,6 +210,7 @@ DM_TOOLS = [
             "it) | set_config (section, key, value in ~/dmagic.conf). "
             "Look the target up with dm_query first."),
         "func": tool_dm_manage,
+        "available": lambda: _python() is not None,   # dm conda env present
         "schema": {"type": "object", "properties": {
             "action": {"type": "string", "enum": list(WRITE_ACTIONS)},
             **_COMMON,

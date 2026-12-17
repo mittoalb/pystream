@@ -72,7 +72,7 @@ def provide_agent_context():
     try:
         from .agent_tools import (
             anthropic_tool_specs, openai_tool_specs, get_tool,
-            WRITE_TOOLS, _bash_is_destructive, SYSTEM_PROMPT_ADDENDUM,
+            WRITE_TOOLS, _bash_is_destructive, system_prompt_addendum,
             tool_beamline_snapshot, format_snapshot_text,
         )
         return {
@@ -81,7 +81,7 @@ def provide_agent_context():
             "get_tool":                 get_tool,
             "write_tools":              WRITE_TOOLS,
             "is_destructive":           _bash_is_destructive,
-            "system_prompt_addendum":   SYSTEM_PROMPT_ADDENDUM,
+            "system_prompt_addendum":   system_prompt_addendum(),
             # Read-only one-call status, rendered as Slack/markdown
             # text — used by the Slack bot's `status` command.
             "status_snapshot_text":
