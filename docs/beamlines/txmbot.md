@@ -80,6 +80,20 @@ When `ACTIVE_BEAMLINE = 'bl32ID'`, the agent gets:
 - List recent XANES2D HDF5 master files and read their metadata.
 - Restart an IOC by running a user-registered script — **gated by a
   Yes/No dialog** that the model cannot bypass.
+- **APS Data Management (dmagic)** — `dm_query` (read: current proposal,
+  beamtimes, ESAFs, DM experiments with users/emails, running DAQs, who has
+  already been emailed, TomoScan user-info PVs) and `dm_manage` (write,
+  Yes/No dialog: create experiments, add/remove users, start/stop DAQ,
+  upload, tag the TomoScan PVs, send the data-access email, delete,
+  edit `~/dmagic.conf`). dmagic lives in its own conda env; the tools call
+  it through `dm_bridge.py` run by that env's python. **Optional**: offered
+  only when a python with dmagic is found (`PYSTREAM_DM_PYTHON`, a sibling
+  conda env named `dm`, or `dmagic` on PATH).
+
+Optional tools from beamline-agent itself (not bl32ID) are added on top —
+e.g. `ask_local_model`, the local-model helper, when beamline-agent is
+installed with `[full]` and a model is reachable (see
+[Local model helper](#local-model-helper)).
 The **task-recording tools** (`list_task_recordings` and
 `read_task_recording`) that let the agent read demonstrations are
 NOT contributed here — they're core, always in Röntgen's catalog on
@@ -106,6 +120,8 @@ overwritten):
 | `doc_urls.json` | Static reference URLs |
 | `status_pages.json` | Live status page URLs |
 | `ioc_scripts.json` | IOC restart allowlist — empty by default |
+| `local_model.json` | Local-model helper: GPU host, model, readable folders (optional) |
+| `commands.json` | Extra named command recipes for `run_command` / `run_info_command` |
 
 Settings were previously stored under an `AgentDialog` key inside
 `~/.pystream/bl32ID_settings.json`. On first run after the refactor,
@@ -136,6 +152,12 @@ Edit [src/pystream/beamlines/bl32ID/agent_tools.py](../../src/pystream/beamlines
    `description`, JSON `schema`, and `func`.
 3. If the tool mutates state, also add its name to `WRITE_TOOLS` so it
    goes through the confirmation gate.
+4. If the tool needs something that may not be installed (another conda
+   env, a service, a package), give it `"available": callable` returning
+   True/False. Unavailable tools are left out of the catalog for that
+   turn, so the agent works the same without them. An optional
+   `"prompt"` string is appended to the prompt only while the tool is
+   available.
 
 The core agent picks up new entries automatically on the next Send —
 `provide_agent_context()` is queried per turn.
@@ -146,3 +168,60 @@ In that beamline's `__init__.py`, add a `provide_agent_context()`
 function returning the six-key dict shown above. Any missing key
 defaults to a safe value (no tools / no addendum). See bl32ID's
 `__init__.py` for the reference implementation.
+
+## Local model helper
+
+A local model (e.g. gemma3 via Ollama on a GPU machine) can do the simple
+reading jobs for the agent — summarise a log, pull errors or numbers out
+of a file — so those files never go to the cloud model. The agent keeps
+all decisions; small local models cannot call tools and can be wrong on
+vague questions, so the agent is told to spot-check what it returns.
+
+- Install: `pip install beamline-agent[full]` (adds the `ollama` client).
+  With a plain `pip install` the feature does not exist.
+- An Ollama server on the same machine is used automatically. A model on
+  another machine is configured in `~/.pystream/local_model.json`:
+
+  ```json
+  {"host": "txmthree", "port": 11434, "model": "gemma3:27b",
+   "dir": "/local/data/usertxm/ollama",
+   "read_roots": ["/data2/32ID", "~/logs", "~/.pystream/recon_jobs"]}
+  ```
+
+  Other machines reach it through an ssh tunnel opened on demand; if the
+  server is down it is started with `<dir>/ollama_ctl.sh start`.
+  `"enabled": false` turns it off.
+- The tool reads only files under `read_roots`, text only, and refuses
+  anything that looks like a credential.
+- If the model stops answering, the tool is hidden for 5 minutes and the
+  agent does the work itself.
+- `gemma` (or `local-chat`) opens a console chat with the same model.
+
+## Slack bot (32-ID)
+
+The Slack bridge (`beamline-agent-slack`) runs on **txm4**: EPICS is
+reachable from txm4 only, Slack from txmthree only, so it connects to
+Slack through a Slack-only proxy on txmthree and a tunnel
+(txm4:3128 → txmthree:3128). The proxy is passed as `SLACK_PROXY` — not
+`https_proxy`, which would also send the model API through the Slack-only
+proxy and fail with "API connection error".
+
+Scripts in `~/.pystream/` (home is shared, so they work from any host):
+
+| Script | What it does |
+|---|---|
+| `slack_bridge_ctl.sh status\|start\|stop\|restart\|log` | Manual control; on other hosts it runs itself on txm4. `stop` keeps the bot down until `start`. |
+| `slack_watchdog.sh` | Run by cron on txm4 every 5 min and at boot: restarts proxy, tunnel or bridge if anything is down. Log: `slack_watchdog.log`. |
+| `start_slack_via_txmthree.sh` | Brings up proxy, tunnel and bridge (idempotent); used by both. |
+
+The same control is available to the pystream agent as the command
+recipes `slack_bridge_status` and `slack_bridge_control`
+(`~/.pystream/commands.json`).
+
+After changing agent tools, reinstall (`pip install .` in the pystream /
+beamline-agent checkout, into the `pystream` env) and run
+`slack_bridge_ctl.sh restart`: the bot loads its tools at start-up.
+Over Slack only tools allowlisted in `beamline_agent/slack_bridge.py` are
+offered (`READ_ONLY_TOOLS` for everyone, `MANAGER_WRITE_TOOLS` for the bot
+manager, each call confirmed in the thread).
+
