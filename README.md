@@ -25,7 +25,7 @@ pip install -e ".[bl32ID,ai]"       # …plus the AI agent (beamline-agent)
 pip install "pystream[bl32ID,ai] @ git+https://github.com/mittoalb/pystream.git@dev"
 ```
 
-The `ai` extra pulls in the standalone [`beamline-agent`](https://github.com/mittoalb/beamline-agent) package — the chat panel, Task Recorder, and Agents/Console dialogs live there, mounted into pystream through a small `HostContext` protocol. Skip it for a minimal viewer-only install; add it later with `pip install beamline-agent`.
+The `ai` extra pulls in the standalone [`beamline-agent`](https://github.com/mittoalb/beamline-agent) package — the chat panel, Task Recorder, and Agents/Console dialogs live there, mounted into pystream through a small `HostContext` protocol. Skip it for a minimal viewer-only install; add it later with `pip install beamline-agent`. beamline-agent's standard install already includes the EPICS packages its beamline tools need (pyepics, pvapy); for the optional local-model helper and the `gemma` chat, install it with `pip install "beamline-agent[full]"` (see its README).
 
 **Note**: `pip install pystream` (bare name) resolves to an unrelated PyPI package. Always use a local path (`.`) or a `git+…` URL.
 

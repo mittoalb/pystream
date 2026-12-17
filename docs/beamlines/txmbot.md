@@ -9,7 +9,9 @@ run allowlisted IOC-restart scripts.
 The AI agent is shipped as a separate package,
 [`beamline-agent`](https://github.com/mittoalb/beamline-agent). Install
 it with `pip install pystream[ai]` (or `pip install beamline-agent`
-directly) and pystream will mount its chat panel at the bottom of the
+directly; the standard install includes pyepics and pvapy, which the
+beamline tools need, and `beamline-agent[full]` adds the optional local
+model) and pystream will mount its chat panel at the bottom of the
 central splitter on next launch — regardless of which beamline (or no
 beamline) is active. Drag the splitter handle above it to change its
 height. Hide/show from the View menu; state persists across restarts.
