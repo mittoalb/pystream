@@ -95,7 +95,11 @@ When `ACTIVE_BEAMLINE = 'bl32ID'`, the agent gets:
 Optional tools from beamline-agent itself (not bl32ID) are added on top —
 e.g. `ask_local_model`, the local-model helper, when beamline-agent is
 installed with `[full]` and a model is reachable (see
-[Local model helper](#local-model-helper)).
+[Local model helper](#local-model-helper)), and `machine_status` (computer
+status from lamn) when the `lamn` package is installed and its server answers.
+At 32-ID the lamn server runs on txmthree (port 8000) under the usertxm
+account, kept up by `~/.pystream/lamn_watchdog.sh` (cron on txmthree);
+hosts in `~/.agents.json`, settings in `~/.lamn_config.json`.
 The **task-recording tools** (`list_task_recordings` and
 `read_task_recording`) that let the agent read demonstrations are
 NOT contributed here — they're core, always in Röntgen's catalog on
